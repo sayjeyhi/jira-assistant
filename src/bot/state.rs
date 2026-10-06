@@ -109,6 +109,10 @@ pub enum WorktreeReadyAction {
 pub struct PendingWorktreeBranch {
     pub user_id: String,
     pub main_git: Arc<GitClient>,
+    /// The branch name offered by the suggestion prompt. Stored here rather
+    /// than in the pick button's callback data so Telegram's 64-byte
+    /// callback-data limit can never truncate it.
+    pub suggested: String,
     /// Optional system context to attach to the new AskSession (e.g. grill Q&A).
     pub context: Option<String>,
     /// Jira project key this worktree belongs to, if known — carried onto the

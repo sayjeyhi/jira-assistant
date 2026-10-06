@@ -549,7 +549,10 @@ fn suggest_ask_branch_name(question: &str, user_id: &str, project_key: &str) -> 
 }
 
 /// Send a suggested branch name and remember what to do once the user confirms or
-/// replaces it (mirrors the /solve "new branch" confirmation flow).
+/// replaces it (mirrors the /solve "new branch" confirmation flow). The
+/// suggestion rides along as a keyboard button, so selecting it — not typing
+/// it — is the zero-effort path on every channel; typing a different name
+/// still works exactly as before.
 #[allow(clippy::too_many_arguments)]
 pub async fn prompt_worktree_branch_name(
     sender: Arc<dyn ChannelSender>,
@@ -567,18 +570,20 @@ pub async fn prompt_worktree_branch_name(
         entry.pending_worktree_branch = Some(PendingWorktreeBranch {
             user_id: user_id.to_string(),
             main_git,
+            suggested: suggested.clone(),
             context,
             project_key,
             on_ready,
         });
     }
     sender
-        .send(
+        .send_with_keyboard(
             chat_id,
             &format!(
-                "Suggested branch name: <code>{}</code>\n\nSend a name to use it, or type a different one:",
+                "Suggested branch name: <code>{}</code>\n\nSelect it, or type a different name:",
                 sender.escape(&suggested)
             ),
+            crate::channel::single_button(suggested.clone(), "ask:use-branch"),
         )
         .await?;
     Ok(())
@@ -1134,6 +1139,28 @@ pub async fn handle_ask_session_callback(
     state: Arc<AppState>,
     is_authorized_for: impl Fn(&str) -> bool,
 ) -> Result<()> {
+    // ask:use-branch — the branch-suggestion prompt's pick button: accept the
+    // suggested name stored with the pending prompt. The button carries no
+    // payload (the name lives in the pending state), so Telegram's 64-byte
+    // callback-data limit can never truncate it.
+    if action_data == "ask:use-branch" {
+        let suggested = state.chat_states.get(chat_id).and_then(|cs| {
+            cs.pending_worktree_branch
+                .as_ref()
+                .map(|p| p.suggested.clone())
+        });
+        let Some(suggested) = suggested else {
+            sender
+                .send(
+                    chat_id,
+                    "\u{26a0}\u{fe0f} This branch suggestion has expired — start the session again.",
+                )
+                .await?;
+            return Ok(());
+        };
+        return handle_worktree_branch_name_input(sender, chat_id, state, suggested).await;
+    }
+
     // Handle repo selection: ask:repo:<index>
     if action_data.starts_with("ask:repo:") {
         let idx: usize = action_data
