@@ -448,6 +448,32 @@ fn authed_client(creds: &Credentials) -> Result<reqwest::Client> {
         .build()?)
 }
 
+/// Project selection for TUI sessions: `--project` wins, a lone project is
+/// picked silently, and otherwise [`tui::pick_project`] shows the picker as
+/// the TUI's first screen — the linear `select_project` prompt would draw
+/// over the normal buffer before the full-screen session starts.
+async fn select_project_tui(
+    client: &reqwest::Client,
+    creds: &Credentials,
+    override_key: Option<String>,
+) -> Result<String> {
+    if let Some(key) = override_key {
+        return Ok(key);
+    }
+    let projects = fetch_projects(client, creds).await?;
+    match projects.as_slice() {
+        [] => bail!("no accessible projects — ask an admin to configure one"),
+        [only] => Ok(only.key.clone()),
+        many => {
+            let items = many
+                .iter()
+                .map(|p| (p.key.clone(), project_label(p)))
+                .collect();
+            tui::pick_project(creds, items)?.context("no project selected")
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Ask (streams, then optionally loops interactively)
 // ---------------------------------------------------------------------------
@@ -509,8 +535,9 @@ fn session_header(creds: &Credentials, project: &str) -> String {
         })
         .unwrap_or_else(|| creds.server.clone());
     let version = env!("DEVM8_VERSION");
+    // DEVM8_VERSION already carries its leading `v` (build.rs adds it).
     ui::header_box(
-        &format!("devm8 v{version}"),
+        &format!("devm8 {version}"),
         &[
             ("project", project),
             ("user", &creds.email),
@@ -522,14 +549,19 @@ fn session_header(creds: &Credentials, project: &str) -> String {
 async fn ask(question: Vec<String>, project_override: Option<String>, plain: bool) -> Result<()> {
     let creds = config::load()?;
     let client = authed_client(&creds)?;
-    let mut sink = TerminalSink::new(!ui::interactive());
-    let project = select_project(&client, &creds, project_override).await?;
     let question = question.join(" ");
 
-    // The full-screen TUI replaces the linear REPL on real terminals.
+    // The full-screen TUI replaces the linear REPL on real terminals — and
+    // the project picker is the TUI's first screen there, so project
+    // selection happens inside the alternate screen, not as an `inquire`
+    // prompt before it.
     if question.is_empty() && !plain && ui::interactive() {
+        let project = select_project_tui(&client, &creds, project_override).await?;
         return tui::run_session(client, creds, tui::SessionKind::Ask { project }).await;
     }
+
+    let mut sink = TerminalSink::new(!ui::interactive());
+    let project = select_project(&client, &creds, project_override).await?;
 
     if !question.is_empty() {
         println!("{}", ui::accent(&format!("❯ {question}")));
